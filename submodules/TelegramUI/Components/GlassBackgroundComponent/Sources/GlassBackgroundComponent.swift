@@ -6,6 +6,7 @@ import ComponentDisplayAdapters
 import UIKitRuntimeUtils
 import CoreImage
 import AppBundle
+import LiquidMetal
 
 private final class ContentContainer: UIView {
     private let maskContentView: UIView
@@ -314,6 +315,8 @@ public class GlassBackgroundView: UIView {
     public let maskContentView: UIView
     private let contentContainer: ContentContainer
     
+    private let glassGlowingView: GlassGlowingView?
+    
     private var innerBackgroundView: UIView?
     
     public var contentView: UIView {
@@ -366,6 +369,7 @@ public class GlassBackgroundView: UIView {
         self.maskContainerView.addSubview(self.maskContentView)
         
         self.contentContainer = ContentContainer(maskContentView: self.maskContentView)
+        self.glassGlowingView = GlassGlowingView(frame: frame)
         
         super.init(frame: frame)
         
@@ -383,6 +387,10 @@ public class GlassBackgroundView: UIView {
             foregroundView.mask = self.maskContainerView
         }
         self.addSubview(self.contentContainer)
+        
+        if LiquidMetalEngine.shared.isRunning, let glassGlowingView {
+            contentContainer.addSubview(glassGlowingView)
+        }
     }
     
     required public init?(coder: NSCoder) {
@@ -495,6 +503,11 @@ public class GlassBackgroundView: UIView {
             
             if let foregroundView = self.foregroundView {
                 foregroundView.image = GlassBackgroundView.generateLegacyGlassImage(size: CGSize(width: outerCornerRadius * 2.0, height: outerCornerRadius * 2.0), inset: shadowInset, isDark: isDark, fillColor: tintColor.color)
+                
+                if let glassGlowingView {
+                    transition.setFrame(view: glassGlowingView, frame: CGRect(origin: CGPoint(), size: size))
+                    transition.setCornerRadius(layer: glassGlowingView.layer, cornerRadius: outerCornerRadius)
+                }
             } else {
                 if let nativeParamsView = self.nativeParamsView, let nativeView = self.nativeView {
                     if #available(iOS 26.0, *) {
@@ -536,6 +549,10 @@ public class GlassBackgroundView: UIView {
             transition.setFrame(view: shadowView, frame: CGRect(origin: CGPoint(), size: size).insetBy(dx: -shadowInset, dy: -shadowInset))
         }
         transition.setFrame(view: self.contentContainer, frame: CGRect(origin: CGPoint(), size: size))
+    }
+    
+    public func updateGlassGlowingArea(pillFrame: CGRect?) {
+        glassGlowingView?.update(pillFrame: pillFrame)
     }
 }
 
@@ -930,5 +947,78 @@ public final class GlassBackgroundComponent: Component {
     
     public func update(view: View, availableSize: CGSize, state: EmptyComponentState, environment: Environment<EnvironmentType>, transition: ComponentTransition) -> CGSize {
         return view.update(component: self, availableSize: availableSize, state: state, environment: environment, transition: transition)
+    }
+}
+
+private final class GlassGlowingView: UIView {
+    private let gradientLayer = CAGradientLayer()
+    
+    private let centerBrightness: CGFloat = 0.18
+    private let midBrightness: CGFloat = 0.08
+    private let glowSizeMultiplier: CGFloat = 1.8
+    private let falloffLocations: [NSNumber] = [0.0, 0.45, 1.0]
+    
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        gradientLayer.type = .radial
+        
+        gradientLayer.colors = [
+            UIColor.white.withAlphaComponent(centerBrightness).cgColor,
+            UIColor.white.withAlphaComponent(midBrightness).cgColor,
+            UIColor.white.withAlphaComponent(0.0).cgColor
+        ]
+        
+        gradientLayer.locations = falloffLocations
+        
+        layer.addSublayer(gradientLayer)
+        
+        alpha = 0
+        clipsToBounds = true
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+    
+    func update(pillFrame: CGRect?) {
+        guard let pillFrame else {
+            alpha = 0
+            return
+        }
+        
+        alpha = 1
+        
+        let pillCenter = CGPoint(
+            x: pillFrame.midX,
+            y: pillFrame.midY
+        )
+        
+        let pillMaxDimension = max(pillFrame.width, pillFrame.height)
+        let glowRadius = pillMaxDimension * glowSizeMultiplier / 2.0
+        
+        gradientLayer.frame = bounds
+        
+        let normalizedCenter = CGPoint(
+            x: pillCenter.x / bounds.width,
+            y: pillCenter.y / bounds.height
+        )
+        
+        gradientLayer.startPoint = normalizedCenter
+        
+        let radiusX = glowRadius / bounds.width
+        let radiusY = glowRadius / bounds.height
+        let maxRadius = max(radiusX, radiusY)
+        
+        gradientLayer.endPoint = CGPoint(
+            x: normalizedCenter.x + maxRadius,
+            y: normalizedCenter.y + maxRadius
+        )
+    }
+    
+    // MARK: - Layout
+    
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        gradientLayer.frame = bounds
     }
 }
