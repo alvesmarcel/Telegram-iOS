@@ -42,6 +42,7 @@ import TelegramUIDeclareEncodables
 import ContextMenuScreen
 import MetalEngine
 import RecaptchaEnterprise
+import LiquidMetal
 
 #if canImport(AppCenter)
 import AppCenter
@@ -351,6 +352,30 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
         self.nativeWindow = window
         
         hostView.containerView.layer.addSublayer(MetalEngine.shared.rootLayer)
+        
+        if LiquidMetalEngine.isSupported, let captureView = window.rootViewController?.view {
+            var screenScale = window.screen.scale
+            var targetFPS = Float(window.screen.maximumFramesPerSecond)
+            var maxSubscribedViews = 10
+            
+            if #unavailable(iOS 14.0) {
+                screenScale = 1.0
+                targetFPS = 30
+                maxSubscribedViews = 6
+            }
+            
+            let configuration = LiquidMetalEngine.Configuration(
+                screenScale: screenScale,
+                targetRenderFPS: targetFPS,
+                maxSubscribedViews: maxSubscribedViews
+            )
+            
+            LiquidMetalEngine.shared.startRendering(
+                metalDevice: MetalEngine.shared.device,
+                presentationView: captureView,
+                configuration: configuration
+            )
+        }
         
         if !UIDevice.current.isBatteryMonitoringEnabled {
             UIDevice.current.isBatteryMonitoringEnabled = true

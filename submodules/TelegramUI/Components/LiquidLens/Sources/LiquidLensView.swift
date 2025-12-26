@@ -3,6 +3,7 @@ import UIKit
 import Display
 import ComponentFlow
 import GlassBackgroundComponent
+import LiquidMetal
 
 private final class RestingBackgroundView: UIVisualEffectView {
     var isDark: Bool?
@@ -57,6 +58,54 @@ private final class RestingBackgroundView: UIVisualEffectView {
     }
 }
 
+public final class LiquidMetalPillView: UIView, LiquidMetalRenderable {
+    public let liquidMetalLayer = CAMetalLayer()
+    public let type: LiquidMetalRenderableType = .button
+    public var excludedLayer: CALayer?
+    
+    public override init(frame: CGRect) {
+        super.init(frame: frame)
+        
+        if LiquidMetalEngine.isSupported {
+            self.layer.addSublayer(liquidMetalLayer)
+            self.layer.masksToBounds = true
+            hideGlass()
+        }
+    }
+    
+    public required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+    
+    public override func willMove(toSuperview newSuperview: UIView?) {
+        super.willMove(toSuperview: newSuperview)
+        
+        if LiquidMetalEngine.isSupported {
+            if newSuperview == nil {
+                LiquidMetalEngine.shared.unsubscribe(self)
+            } else {
+                LiquidMetalEngine.shared.subscribe(self)
+            }
+        }
+    }
+    
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        
+        if LiquidMetalEngine.isSupported {
+            LiquidMetalEngine.shared.configureMetalLayer(view: self)
+        }
+    }
+    
+    func showGlass() {
+        liquidMetalLayer.isHidden = false
+    }
+    
+    func hideGlass() {
+        liquidMetalLayer.isHidden = true
+    }
+}
+
 public final class LiquidLensView: UIView {
     private struct Params: Equatable {
         var size: CGSize
@@ -97,6 +146,7 @@ public final class LiquidLensView: UIView {
     private var legacyContentMaskView: UIView?
     private var legacyContentMaskBlobView: UIImageView?
     private var legacyLiftedContentBlobMaskView: UIImageView?
+    private var liquidMetalPillView: LiquidMetalPillView?
 
     public var selectedContentView: UIView {
         return self.liftedContainerView
@@ -216,6 +266,12 @@ public final class LiquidLensView: UIView {
             self.liftedContainerView.mask = legacyLiftedContentBlobMaskView
             
             self.containerView.addSubview(self.liftedContainerView)
+            
+            let metalPill = LiquidMetalPillView(frame: .zero)
+            metalPill.excludedLayer = contentView.layer
+            self.liquidMetalPillView = metalPill
+            
+            self.containerView.addSubview(metalPill)
         }
     }
 
@@ -338,36 +394,54 @@ public final class LiquidLensView: UIView {
         }
         if let legacyContentMaskBlobView = self.legacyContentMaskBlobView, let legacyLiftedContentBlobMaskView = self.legacyLiftedContentBlobMaskView, let legacySelectionView = self.legacySelectionView {
             let lensFrame = baseLensFrame.insetBy(dx: 4.0, dy: 4.0)
-            let effectiveLensFrame = lensFrame.insetBy(dx: params.isLifted ? -2.0 : 0.0, dy: params.isLifted ? -2.0 : 0.0)
+            var effectiveLensFrame = lensFrame
             
-            if legacyContentMaskBlobView.image?.size.height != lensFrame.height {
-                legacyContentMaskBlobView.image = generateStretchableFilledCircleImage(diameter: lensFrame.height, color: .black)
+            if params.isLifted {
+                if liquidMetalPillView != nil {
+                    let scaleX = 1.23
+                    let scaleY = 1.32
+                    
+                    let newWidth = lensFrame.width * scaleX
+                    let newHeight = lensFrame.height * scaleY
+                    
+                    let insetX = (lensFrame.width - newWidth) / 2.0
+                    let insetY = (lensFrame.height - newHeight) / 2.0
+                    
+                    effectiveLensFrame = lensFrame.insetBy(dx: insetX, dy: insetY)
+                    backgroundView.updateGlassGlowingArea(pillFrame: effectiveLensFrame)
+                } else {
+                    effectiveLensFrame = lensFrame.insetBy(dx: -2.0, dy: -2.0)
+                }
+            } else {
+                backgroundView.updateGlassGlowingArea(pillFrame: nil)
+            }
+            
+            if legacyContentMaskBlobView.image?.size.height != effectiveLensFrame.height {
+                legacyContentMaskBlobView.image = generateStretchableFilledCircleImage(diameter: effectiveLensFrame.height, color: .black)
                 legacyLiftedContentBlobMaskView.image = legacyContentMaskBlobView.image
-                legacySelectionView.image = generateStretchableFilledCircleImage(diameter: lensFrame.height, color: .white)?.withRenderingMode(.alwaysTemplate)
+                legacySelectionView.image = generateStretchableFilledCircleImage(diameter: effectiveLensFrame.height, color: .white)?.withRenderingMode(.alwaysTemplate)
             }
             transition.setFrame(view: legacyContentMaskBlobView, frame: effectiveLensFrame)
             transition.setFrame(view: legacyLiftedContentBlobMaskView, frame: effectiveLensFrame)
             
             legacySelectionView.tintColor = UIColor(white: params.isDark ? 1.0 : 0.0, alpha: params.isDark ? 0.1 : 0.075)
             transition.setFrame(view: legacySelectionView, frame: effectiveLensFrame)
+            
+            if let liquidMetalPillView {
+                let pillSize = effectiveLensFrame.size
+                transition.setFrame(view: liquidMetalPillView, frame: effectiveLensFrame)
+                transition.setCornerRadius(layer: liquidMetalPillView.layer, cornerRadius: pillSize.height * 0.5)
+            }
         }
 
         transition.setFrame(view: self.restingBackgroundView, frame: CGRect(origin: CGPoint(), size: params.size))
         self.restingBackgroundView.update(isDark: params.isDark)
         transition.setAlpha(view: self.restingBackgroundView, alpha: params.isLifted ? 0.0 : 1.0)
-
+        
         if params.isLifted {
-            if self.liftedDisplayLink == nil {
-                self.liftedDisplayLink = SharedDisplayLinkDriver.shared.add(framesPerSecond: .max, { [weak self] _ in
-                    guard let self else {
-                        return
-                    }
-                    self.updateLiftedLensPosition()
-                })
-            }
-        } else if let liftedDisplayLink = self.liftedDisplayLink {
-            self.liftedDisplayLink = nil
-            liftedDisplayLink.invalidate()
+            liquidMetalPillView?.showGlass()
+        } else {
+            liquidMetalPillView?.hideGlass()
         }
     }
 }
